@@ -1,0 +1,84 @@
+---
+- name: Provision Ethereum full node (Geth + Lighthouse)
+  hosts: ethereum_nodes
+  become: true
+  gather_facts: true
+
+  vars:
+    geth_version: "1.14.5"
+    lighthouse_version: "5.3.0"
+    node_exporter_version: "1.8.2"
+
+    geth_user: geth
+    geth_group: geth
+    geth_data_dir: /data/geth
+    geth_log_dir: /var/log/geth
+
+    lighthouse_user: lighthouse
+    lighthouse_group: lighthouse
+    lighthouse_data_dir: /data/lighthouse
+    lighthouse_log_dir: /var/log/lighthouse
+
+    # JWT secret shared between Geth and Lighthouse (Engine API)
+    jwt_secret_path: /etc/ethereum/jwt.hex
+
+    # Geth settings
+    geth_network: mainnet          # mainnet | sepolia | holesky
+    geth_syncmode: snap
+    geth_http_enabled: true
+    geth_http_addr: "127.0.0.1"   # Bind locally; expose via reverse-proxy or VPN only
+    geth_ws_enabled: false
+    geth_metrics_enabled: true
+    geth_metrics_addr: "0.0.0.0"
+    geth_metrics_port: 6060
+    geth_max_peers: 50
+
+    # Lighthouse settings
+    lighthouse_network: mainnet    # mainnet | sepolia | holesky
+    lighthouse_checkpoint_sync_url: "https://beaconstate.ethstaker.cc"
+    lighthouse_metrics_enabled: true
+    lighthouse_metrics_addr: "0.0.0.0"
+    lighthouse_metrics_port: 5054
+    lighthouse_target_peers: 80
+
+  pre_tasks:
+    - name: Wait for instance userdata to complete
+      ansible.builtin.wait_for:
+        path: /tmp/userdata-complete
+        timeout: 300
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+  roles:
+    - role: firewall
+    - role: jwt_secret
+    - role: geth
+    - role: lighthouse
+    - role: node_exporter
+    - role: monitoring_hooks
+
+  post_tasks:
+    - name: Verify Geth is running
+      ansible.builtin.systemd:
+        name: geth
+      register: geth_status
+      failed_when: geth_status.status.ActiveState != "active"
+
+    - name: Verify Lighthouse beacon node is running
+      ansible.builtin.systemd:
+        name: lighthouse-bn
+      register: lh_status
+      failed_when: lh_status.status.ActiveState != "active"
+
+    - name: Print connection info
+      ansible.builtin.debug:
+        msg:
+          - "Node provisioned successfully."
+          - "Geth IPC: {{ geth_data_dir }}/geth.ipc"
+          - "Geth HTTP RPC: http://127.0.0.1:8545 (local only)"
+          - "Lighthouse HTTP API: http://127.0.0.1:5052"
+          - "Geth metrics: http://{{ ansible_host }}:6060/debug/metrics/prometheus"
+          - "Lighthouse metrics: http://{{ ansible_host }}:5054/metrics"

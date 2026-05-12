@@ -1,0 +1,21 @@
+---
+all:
+  children:
+    ethereum_nodes:
+      hosts:
+        mainnet-node-1:
+          ansible_host: 1.2.3.4          # Replace with your node's public IP
+          ansible_user: ubuntu
+          ansible_ssh_private_key_file: ~/.ssh/your-key.pem
+
+          # Node-specific overrides (optional)
+          geth_max_peers: 50
+          lighthouse_target_peers: 80
+
+        # Example: testnet node with different settings
+        # holesky-node-1:
+        #   ansible_host: 5.6.7.8
+        #   ansible_user: ubuntu
+        #   geth_network: holesky
+        #   lighthouse_network: holesky
+        #   geth_data_volume_size_gb: 500
