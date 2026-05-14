@@ -1,0 +1,32 @@
+---
+- name: Ensure /etc/ethereum directory exists
+  ansible.builtin.file:
+    path: /etc/ethereum
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Generate JWT secret if not present
+  ansible.builtin.shell:
+    cmd: "openssl rand -hex 32 > {{ jwt_secret_path }}"
+    creates: "{{ jwt_secret_path }}"
+
+- name: Lock down JWT secret permissions
+  ansible.builtin.file:
+    path: "{{ jwt_secret_path }}"
+    owner: root
+    group: root
+    mode: "0640"
+
+# Geth and Lighthouse both run as separate users; add them to an 'ethereum'
+# group that can read the JWT secret rather than chmod-ing it world-readable.
+- name: Create ethereum group for JWT secret access
+  ansible.builtin.group:
+    name: ethereum
+    system: true
+
+- name: Set JWT secret group to ethereum
+  ansible.builtin.file:
+    path: "{{ jwt_secret_path }}"
+    group: ethereum

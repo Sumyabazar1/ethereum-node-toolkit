@@ -1,0 +1,98 @@
+---
+- name: Install UFW
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+- name: Set UFW default policies
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - { direction: incoming, policy: deny }
+    - { direction: outgoing, policy: allow }
+    - { direction: routed,   policy: deny }
+
+- name: Allow SSH before enabling UFW (prevent lockout)
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    comment: SSH
+
+- name: Allow Geth P2P (TCP + UDP)
+  community.general.ufw:
+    rule: allow
+    port: "30303"
+    proto: "{{ item }}"
+    comment: "Geth P2P"
+  loop: [tcp, udp]
+
+- name: Allow Lighthouse P2P (TCP + UDP)
+  community.general.ufw:
+    rule: allow
+    port: "9000"
+    proto: "{{ item }}"
+    comment: "Lighthouse P2P"
+  loop: [tcp, udp]
+
+- name: Allow Lighthouse QUIC discovery (UDP 9001)
+  community.general.ufw:
+    rule: allow
+    port: "9001"
+    proto: udp
+    comment: "Lighthouse QUIC"
+
+- name: Allow Prometheus metrics from VPC only
+  community.general.ufw:
+    rule: allow
+    src: "{{ item.src }}"
+    port: "{{ item.port }}"
+    proto: tcp
+    comment: "{{ item.comment }}"
+  loop:
+    - { src: "10.0.0.0/8", port: "6060", comment: "Geth metrics" }
+    - { src: "10.0.0.0/8", port: "5054", comment: "Lighthouse metrics" }
+    - { src: "10.0.0.0/8", port: "9100", comment: "node_exporter" }
+    - { src: "172.16.0.0/12", port: "6060", comment: "Geth metrics" }
+    - { src: "172.16.0.0/12", port: "5054", comment: "Lighthouse metrics" }
+    - { src: "172.16.0.0/12", port: "9100", comment: "node_exporter" }
+
+- name: Enable UFW and set logging
+  community.general.ufw:
+    state: enabled
+    logging: "low"
+
+- name: Install fail2ban
+  ansible.builtin.apt:
+    name: fail2ban
+    state: present
+
+- name: Configure fail2ban for SSH
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.local
+    content: |
+      [DEFAULT]
+      bantime  = 3600
+      findtime = 600
+      maxretry = 5
+
+      [sshd]
+      enabled = true
+      port    = ssh
+      logpath = %(sshd_log)s
+      backend = systemd
+    mode: "0644"
+  notify: Restart fail2ban
+
+- name: Enable fail2ban
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    state: started
+
+handlers:
+  - name: Restart fail2ban
+    ansible.builtin.systemd:
+      name: fail2ban
+      state: restarted
