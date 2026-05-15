@@ -1,0 +1,74 @@
+[Unit]
+Description=Geth Execution Client ({{ geth_network }})
+Documentation=https://geth.ethereum.org/docs/
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ geth_user }}
+Group={{ geth_group }}
+UMask=027
+
+ExecStart=/usr/local/bin/geth \
+  --{{ geth_network }} \
+  --syncmode={{ geth_syncmode }} \
+  --datadir={{ geth_data_dir }} \
+  --authrpc.jwtsecret={{ jwt_secret_path }} \
+  --authrpc.addr=127.0.0.1 \
+  --authrpc.port=8551 \
+{% if geth_http_enabled %}
+  --http \
+  --http.addr={{ geth_http_addr }} \
+  --http.port=8545 \
+  --http.api=eth,net,web3,txpool \
+  --http.corsdomain="" \
+{% endif %}
+{% if geth_ws_enabled %}
+  --ws \
+  --ws.addr=127.0.0.1 \
+  --ws.port=8546 \
+  --ws.api=eth,net,web3 \
+{% endif %}
+{% if geth_metrics_enabled %}
+  --metrics \
+  --metrics.addr={{ geth_metrics_addr }} \
+  --metrics.port={{ geth_metrics_port }} \
+{% endif %}
+  --maxpeers={{ geth_max_peers }} \
+  --port=30303 \
+  --log.format=json
+
+# Restart on failure
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=300
+
+# Resource limits
+LimitNOFILE=1048576
+LimitNPROC=65536
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ geth_data_dir }} {{ geth_log_dir }}
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+StandardOutput=append:{{ geth_log_dir }}/geth.log
+StandardError=append:{{ geth_log_dir }}/geth.log
+
+[Install]
+WantedBy=multi-user.target

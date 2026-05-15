@@ -1,0 +1,109 @@
+---
+- name: Create geth system user
+  ansible.builtin.user:
+    name: "{{ geth_user }}"
+    group: "{{ geth_group }}"
+    groups: ethereum
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ geth_data_dir }}"
+    create_home: false
+
+- name: Create geth directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ geth_user }}"
+    group: "{{ geth_group }}"
+    mode: "0750"
+  loop:
+    - "{{ geth_data_dir }}"
+    - "{{ geth_log_dir }}"
+
+- name: Check installed geth version
+  ansible.builtin.command: /usr/local/bin/geth version
+  register: geth_installed_version
+  changed_when: false
+  failed_when: false
+
+- name: Download and install geth {{ geth_version }}
+  when: >
+    geth_installed_version.rc != 0 or
+    geth_version not in geth_installed_version.stdout
+  block:
+    - name: Download geth archive
+      ansible.builtin.get_url:
+        url: "https://gethstore.blob.core.windows.net/builds/geth-linux-amd64-{{ geth_version }}-*.tar.gz"
+        dest: /tmp/geth.tar.gz
+        mode: "0644"
+
+    - name: Download geth (use fixed URL pattern)
+      ansible.builtin.shell: |
+        VERSION="{{ geth_version }}"
+        ARCHIVE=$(curl -sL "https://api.github.com/repos/ethereum/go-ethereum/releases/tags/v${VERSION}" \
+          | grep browser_download_url | grep "linux-amd64" | grep -v alltools | head -1 | cut -d '"' -f4)
+        curl -fsSL "$ARCHIVE" -o /tmp/geth.tar.gz
+      args:
+        creates: /tmp/geth-{{ geth_version }}.tar.gz
+
+    - name: Extract geth binary
+      ansible.builtin.unarchive:
+        src: /tmp/geth.tar.gz
+        dest: /tmp
+        remote_src: true
+        list_files: true
+      register: geth_archive_contents
+
+    - name: Install geth binary
+      ansible.builtin.copy:
+        src: "/tmp/{{ geth_archive_contents.files[0] | dirname }}/geth"
+        dest: /usr/local/bin/geth
+        owner: root
+        group: root
+        mode: "0755"
+        remote_src: true
+
+- name: Install geth systemd service
+  ansible.builtin.template:
+    src: geth.service.j2
+    dest: /etc/systemd/system/geth.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart geth
+
+- name: Install geth logrotate config
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/geth
+    content: |
+      {{ geth_log_dir }}/*.log {
+          daily
+          rotate 7
+          compress
+          delaycompress
+          missingok
+          notifempty
+          postrotate
+              systemctl kill -s HUP geth.service || true
+          endscript
+      }
+    mode: "0644"
+
+- name: Enable and start geth
+  ansible.builtin.systemd:
+    name: geth
+    enabled: true
+    state: started
+    daemon_reload: true
+
+handlers:
+  - name: Reload systemd
+    ansible.builtin.systemd:
+      daemon_reload: true
+
+  - name: Restart geth
+    ansible.builtin.systemd:
+      name: geth
+      state: restarted
