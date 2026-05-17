@@ -1,0 +1,60 @@
+[Unit]
+Description=Lighthouse Beacon Node ({{ lighthouse_network }})
+Documentation=https://lighthouse-book.sigmaprime.io/
+After=network-online.target geth.service
+Wants=network-online.target
+Requires=geth.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ lighthouse_user }}
+Group={{ lighthouse_group }}
+UMask=027
+
+ExecStart=/usr/local/bin/lighthouse bn \
+  --network={{ lighthouse_network }} \
+  --datadir={{ lighthouse_data_dir }} \
+  --execution-endpoint=http://127.0.0.1:8551 \
+  --execution-jwt={{ jwt_secret_path }} \
+  --checkpoint-sync-url={{ lighthouse_checkpoint_sync_url }} \
+  --http \
+  --http-address=127.0.0.1 \
+  --http-port=5052 \
+{% if lighthouse_metrics_enabled %}
+  --metrics \
+  --metrics-address={{ lighthouse_metrics_addr }} \
+  --metrics-port={{ lighthouse_metrics_port }} \
+{% endif %}
+  --target-peers={{ lighthouse_target_peers }} \
+  --port=9000 \
+  --quic-port=9001 \
+  --logfile={{ lighthouse_log_dir }}/beacon.log \
+  --logfile-max-size=200 \
+  --logfile-max-number=7 \
+  --log-format=JSON
+
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=600
+
+LimitNOFILE=1048576
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths={{ lighthouse_data_dir }} {{ lighthouse_log_dir }}
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
