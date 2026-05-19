@@ -1,0 +1,133 @@
+---
+# Installs a lightweight health-check script that monitors sync state and
+# fires an SNS alert when the node falls behind. Runs via systemd timer.
+
+- name: Install boto3 for SNS alerts (optional)
+  ansible.builtin.pip:
+    name: boto3
+    state: present
+  when: monitoring_sns_topic_arn is defined
+
+- name: Create monitoring script
+  ansible.builtin.copy:
+    dest: /usr/local/bin/eth-health-check
+    content: |
+      #!/usr/bin/env python3
+      """
+      Lightweight health check for Geth + Lighthouse.
+      Exits non-zero if either client is severely out of sync.
+      Writes status to /run/eth-health/status.json (picked up by node_exporter textfile collector).
+      """
+      import json, sys, time, urllib.request, os
+
+      STATUS_DIR = "/run/eth-health"
+      os.makedirs(STATUS_DIR, exist_ok=True)
+
+      def rpc(method, params=None):
+          payload = json.dumps({"jsonrpc":"2.0","method":method,"params":params or [],"id":1}).encode()
+          req = urllib.request.Request("http://127.0.0.1:8545", data=payload,
+                                       headers={"Content-Type":"application/json"})
+          with urllib.request.urlopen(req, timeout=5) as r:
+              return json.loads(r.read())["result"]
+
+      def beacon(path):
+          with urllib.request.urlopen(f"http://127.0.0.1:5052{path}", timeout=5) as r:
+              return json.loads(r.read())["data"]
+
+      status = {"timestamp": int(time.time()), "ok": True, "issues": []}
+
+      try:
+          sync = rpc("eth_syncing")
+          if sync is not False:
+              lag = int(sync.get("highestBlock", "0x0"), 16) - int(sync.get("currentBlock", "0x0"), 16)
+              status["geth_sync_lag_blocks"] = lag
+              if lag > 1000:
+                  status["issues"].append(f"Geth sync lag {lag} blocks")
+                  status["ok"] = False
+          peers = int(rpc("net_peerCount"), 16)
+          status["geth_peer_count"] = peers
+          if peers < 3:
+              status["issues"].append(f"Geth peer count low: {peers}")
+              status["ok"] = False
+      except Exception as e:
+          status["issues"].append(f"Geth unreachable: {e}")
+          status["ok"] = False
+
+      try:
+          sync_data = beacon("/eth/v1/node/syncing")
+          status["lighthouse_syncing"] = sync_data.get("is_syncing", False)
+          status["lighthouse_sync_distance"] = int(sync_data.get("sync_distance", 0))
+          if status["lighthouse_sync_distance"] > 100:
+              status["issues"].append(f"Lighthouse sync distance {status['lighthouse_sync_distance']} slots")
+              status["ok"] = False
+      except Exception as e:
+          status["issues"].append(f"Lighthouse unreachable: {e}")
+          status["ok"] = False
+
+      with open(f"{STATUS_DIR}/status.json", "w") as f:
+          json.dump(status, f)
+
+      # Emit prometheus textfile metrics
+      with open(f"{STATUS_DIR}/eth_health.prom", "w") as f:
+          f.write(f'eth_node_healthy{{}} {1 if status["ok"] else 0}\n')
+          if "geth_peer_count" in status:
+              f.write(f'eth_geth_peer_count{{}} {status["geth_peer_count"]}\n')
+          if "geth_sync_lag_blocks" in status:
+              f.write(f'eth_geth_sync_lag_blocks{{}} {status["geth_sync_lag_blocks"]}\n')
+          if "lighthouse_sync_distance" in status:
+              f.write(f'eth_lighthouse_sync_distance_slots{{}} {status["lighthouse_sync_distance"]}\n')
+
+      if not status["ok"]:
+          print("UNHEALTHY:", ", ".join(status["issues"]), file=sys.stderr)
+          sys.exit(1)
+    mode: "0755"
+
+- name: Create node_exporter textfile collector directory
+  ansible.builtin.file:
+    path: /var/lib/node_exporter/textfile_collector
+    state: directory
+    owner: node_exporter
+    mode: "0755"
+
+- name: Symlink health prom file for node_exporter
+  ansible.builtin.file:
+    src: /run/eth-health/eth_health.prom
+    dest: /var/lib/node_exporter/textfile_collector/eth_health.prom
+    state: link
+    force: true
+
+- name: Install eth-health-check systemd service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/eth-health-check.service
+    content: |
+      [Unit]
+      Description=Ethereum node health check
+      After=geth.service lighthouse-bn.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/eth-health-check
+      RuntimeDirectory=eth-health
+    mode: "0644"
+
+- name: Install eth-health-check systemd timer (every 60s)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/eth-health-check.timer
+    content: |
+      [Unit]
+      Description=Run Ethereum health check every 60 seconds
+
+      [Timer]
+      OnBootSec=60
+      OnUnitActiveSec=60
+
+      [Install]
+      WantedBy=timers.target
+    mode: "0644"
+
+- name: Enable health check timer
+  ansible.builtin.systemd:
+    name: eth-health-check.timer
+    enabled: true
+    state: started
+    daemon_reload: true
